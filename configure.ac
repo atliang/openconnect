@@ -439,18 +439,24 @@ AC_ARG_WITH([gnutls],
     AS_HELP_STRING([--without-gnutls], [Do not attempt to use GnuTLS; use OpenSSL instead]))
 AC_ARG_WITH([openssl],
     AS_HELP_STRING([--with-openssl], [Location of OpenSSL build dir]))
+AC_ARG_WITH([mbedtls],
+    AS_HELP_STRING([--with-mbedtls@<:@=DIR@:>@],
+                   [Use mbedTLS instead of OpenSSL/GnuTLS (for embedded systems); DIR is an install prefix or build dir]))
 
 ssl_library=
 esp=
 dtls=
 hpke=
 
-if test "$with_openssl" != "" -a "$with_openssl" != "no"; then
-    if test "$with_gnutls" = ""; then
-	with_gnutls=no
-    elif test "$with_gnutls" = "yes"; then
-	AC_MSG_ERROR([You cannot choose both GnuTLS and OpenSSL.])
+# mbedTLS excludes the other libraries
+if test "$with_mbedtls" != "" -a "$with_mbedtls" != "no"; then
+    if test "$with_gnutls" = "yes"; then
+       AC_MSG_ERROR([You cannot choose both GnuTLS and mbedTLS.])
+    elif test "$with_openssl" != "" -a "$with_openssl" != "no"; then
+       AC_MSG_ERROR([You cannot choose both OpenSSL and mbedTLS.])
     fi
+    with_gnutls=no
+    with_openssl=no
 fi
 
 # First, check if GnuTLS exists and is usable
@@ -463,6 +469,68 @@ if test "$with_gnutls" = "yes" || test "$with_gnutls" = ""; then
 	fi], [:])
 elif test "$with_gnutls" != "no"; then
     AC_MSG_ERROR(Values other than 'yes' or 'no' for --with-gnutls are not supported)
+fi
+
+# Check for mbedTLS if explicitly requested
+if test "$with_mbedtls" != "" -a "$with_mbedtls" != "no" && test "$ssl_library" = ""; then
+    mbedtls_dir=
+    if test "$with_mbedtls" != "yes"; then
+	mbedtls_dir="$with_mbedtls"
+	if test -r "$mbedtls_dir/library/libmbedtls.a" -o -r "$mbedtls_dir/library/libmbedtls.so"; then
+           # mbedTLS build tree
+           MBEDTLS_CFLAGS="-I$mbedtls_dir/include"
+           MBEDTLS_LIBS="-L$mbedtls_dir/library"
+	elif test -d "$mbedtls_dir/lib64"; then
+           MBEDTLS_CFLAGS="-I$mbedtls_dir/include"
+           MBEDTLS_LIBS="-L$mbedtls_dir/lib64"
+	else
+           # install prefix
+           MBEDTLS_CFLAGS="-I$mbedtls_dir/include"
+           MBEDTLS_LIBS="-L$mbedtls_dir/lib"
+	fi
+	# Static libraries need dependants first: tls -> x509 -> crypto
+	MBEDTLS_LIBS="$MBEDTLS_LIBS -lmbedtls -lmbedx509 -lmbedcrypto"
+    fi
+
+    if test -n "$mbedtls_dir"; then
+	oldLIBS="$LIBS"
+	oldCFLAGS="$CFLAGS"
+	LIBS="$MBEDTLS_LIBS $LIBS"
+	CFLAGS="$CFLAGS $MBEDTLS_CFLAGS"
+	AC_MSG_CHECKING([for mbedTLS in $mbedtls_dir])
+	AC_LINK_IFELSE([AC_LANG_PROGRAM([
+				#include <mbedtls/ssl.h>
+				#include <mbedtls/entropy.h>],[
+				mbedtls_ssl_context ssl;
+				mbedtls_ssl_init(&ssl);])],
+			[AC_MSG_RESULT(yes)
+			 ssl_library=mbedTLS],
+			[AC_MSG_RESULT(no)
+			 AC_MSG_ERROR([Could not build against mbedTLS in $mbedtls_dir])])
+	LIBS="$oldLIBS"
+	CFLAGS="$oldCFLAGS"
+	AC_SUBST([MBEDTLS_LIBS])
+	AC_SUBST([MBEDTLS_CFLAGS])
+    else
+	PKG_CHECK_MODULES(MBEDTLS, mbedtls mbedcrypto mbedx509,
+		[ssl_library=mbedTLS
+		 AC_SUBST(SSL_PC, [mbedtls])],
+		[oldLIBS="$LIBS"
+		LIBS="-lmbedtls -lmbedx509 -lmbedcrypto $LIBS"
+		AC_MSG_CHECKING([for mbedTLS without pkg-config])
+		AC_LINK_IFELSE([AC_LANG_PROGRAM([
+				#include <mbedtls/ssl.h>
+				#include <mbedtls/entropy.h>],[
+				mbedtls_ssl_context ssl;
+				mbedtls_ssl_init(&ssl);])],
+			       [AC_MSG_RESULT(yes)
+				AC_SUBST([MBEDTLS_LIBS], ["-lmbedtls -lmbedx509 -lmbedcrypto"])
+				AC_SUBST([MBEDTLS_CFLAGS], [])
+				ssl_library=mbedTLS],
+			       [AC_MSG_RESULT(no)
+				AC_MSG_ERROR(Could not build against mbedTLS)])
+	LIBS="$oldLIBS"])
+    fi
 fi
 
 # Do we need to look for OpenSSL?
@@ -794,6 +862,61 @@ perhaps consider building with GnuTLS instead.)])
 	AC_SUBST(SSL_CFLAGS, ['$(GNUTLS_CFLAGS) $(TPM2_CFLAGS) $(HPKE_CFLAGS)'])
 	;;
 
+    mbedTLS)
+	oldLIBS="${LIBS}"
+	oldCFLAGS="${CFLAGS}"
+	LIBS="${MBEDTLS_LIBS} ${LIBS}"
+	CFLAGS="${CFLAGS} ${MBEDTLS_CFLAGS}"
+
+	# mbedTLS 3.x API check
+	AC_MSG_CHECKING([for mbedTLS 3.x API])
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <mbedtls/version.h>],
+				[#if MBEDTLS_VERSION_MAJOR < 3
+				#error Old mbedTLS
+				#endif
+				])],
+			  [AC_MSG_RESULT(yes)],
+			  [AC_MSG_RESULT(no)
+			   AC_MSG_ERROR([mbedTLS 3.x or later is required])])
+
+	# Check for DTLS support in mbedTLS
+	AC_MSG_CHECKING([for DTLS support in mbedTLS])
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <mbedtls/ssl.h>],
+				[#if !defined(MBEDTLS_SSL_PROTO_DTLS)
+				 #error mbedTLS built without DTLS
+				 #endif
+				])],
+			  [AC_MSG_RESULT(yes)
+			   dtls=yes],
+			  [AC_MSG_RESULT(no)
+			   AC_MSG_ERROR([mbedTLS must be built with MBEDTLS_SSL_PROTO_DTLS; OpenConnect's common code requires DTLS support])])
+
+	# Check for GCM support (needed for ESP)
+	AC_MSG_CHECKING([for AES-GCM support in mbedTLS])
+	AC_LINK_IFELSE([AC_LANG_PROGRAM([#include <mbedtls/gcm.h>],
+				[mbedtls_gcm_context ctx;
+				 mbedtls_gcm_init(&ctx);])],
+			  [AC_MSG_RESULT(yes)
+			   esp=yes],
+			  [AC_MSG_RESULT(no)
+			   AC_MSG_WARN([ESP support disabled - mbedTLS lacks GCM])])
+
+	# Check for HKDF support (needed for HPKE)
+	AC_MSG_CHECKING([for HKDF support in mbedTLS])
+	AC_LINK_IFELSE([AC_LANG_PROGRAM([#include <mbedtls/hkdf.h>],
+				[mbedtls_hkdf(NULL, NULL, 0, NULL, 0, NULL, 0, NULL, 0);])],
+			  [AC_MSG_RESULT(yes)
+			   hpke=yes],
+			  [AC_MSG_RESULT(no)])
+
+	LIBS="${oldLIBS}"
+	CFLAGS="${oldCFLAGS}"
+
+	AC_DEFINE(OPENCONNECT_MBEDTLS, 1, [Using mbedTLS])
+	AC_SUBST(SSL_LIBS, ['$(MBEDTLS_LIBS)'])
+	AC_SUBST(SSL_CFLAGS, ['$(MBEDTLS_CFLAGS)'])
+	;;
+
     *)
 	# This should never happen
 	AC_MSG_ERROR([No SSL library selected])
@@ -887,6 +1010,7 @@ AC_ARG_ENABLE([flask-tests],
 
 AM_CONDITIONAL(OPENCONNECT_GNUTLS,  [ test "$ssl_library" = "GnuTLS" ])
 AM_CONDITIONAL(OPENCONNECT_OPENSSL, [ test "$ssl_library" = "OpenSSL" ])
+AM_CONDITIONAL(OPENCONNECT_MBEDTLS, [ test "$ssl_library" = "mbedTLS" ])
 AM_CONDITIONAL(OPENCONNECT_ESP, [ test "$esp" != "" ])
 AM_CONDITIONAL(OPENCONNECT_DTLS, [ test "$dtls" != "" ])
 

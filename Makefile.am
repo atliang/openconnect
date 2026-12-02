@@ -63,6 +63,7 @@ library_srcs += $(lib_srcs_juniper) $(lib_srcs_cisco) $(lib_srcs_oath) \
 
 lib_srcs_gnutls = gnutls.c gnutls_tpm.c gnutls_tpm2.c
 lib_srcs_openssl = openssl.c openssl-pkcs11.c
+lib_srcs_mbedtls = mbedtls.c
 lib_srcs_win32 = wintun.c tun-win32.c sspi.c wintun.h
 lib_srcs_posix = tun.c
 lib_srcs_gssapi = gssapi.c
@@ -74,8 +75,9 @@ lib_srcs_dtls = dtls.c
 lib_srcs_vhost = vhost.c
 
 POTFILES = $(openconnect_SOURCES) gnutls-esp.c gnutls-dtls.c openssl-esp.c openssl-dtls.c \
+	   mbedtls-esp.c mbedtls-dtls.c \
 	   $(lib_srcs_esp) $(lib_srcs_dtls) gnutls_tpm2_esys.c gnutls_tpm2_ibm.c \
-	   $(lib_srcs_openssl) $(lib_srcs_gnutls) $(library_srcs) \
+	   $(lib_srcs_openssl) $(lib_srcs_gnutls) $(lib_srcs_mbedtls) $(library_srcs) \
 	   $(lib_srcs_win32) $(lib_srcs_posix) $(lib_srcs_gssapi) $(lib_srcs_iconv) \
 	   $(lib_srcs_yubikey) $(lib_srcs_stoken) $(lib_srcs_oidc) $(lib_srcs_vhost)
 
@@ -106,6 +108,11 @@ if OPENCONNECT_OPENSSL
 library_srcs += $(lib_srcs_openssl)
 lib_srcs_esp += openssl-esp.c
 lib_srcs_dtls += openssl-dtls.c
+endif
+if OPENCONNECT_MBEDTLS
+library_srcs += $(lib_srcs_mbedtls)
+lib_srcs_esp += mbedtls-esp.c
+lib_srcs_dtls += mbedtls-dtls.c
 endif
 if OPENCONNECT_DTLS
 lib_srcs_cisco += $(lib_srcs_dtls)
