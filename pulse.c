@@ -71,6 +71,9 @@
 #elif defined(OPENCONNECT_GNUTLS)
 #define TTLS_SEND gnutls_record_send
 #define TTLS_RECV gnutls_record_recv
+#elif defined(OPENCONNECT_MBEDTLS)
+#define TTLS_SEND mbedtls_ssl_write
+#define TTLS_RECV mbedtls_ssl_read
 #endif
 
 /* Flags for prompt handling during authentication, based on the contents of the 0xd73 AVP (qv). */
@@ -642,7 +645,7 @@ static int send_eap_packet(struct openconnect_info *vpninfo, void *ttls, struct 
 	store_be32(buf->data + 0x0c, AVP_CODE_EAP_MESSAGE);
 	store_be32(buf->data + 0x10, buf->pos - 0xc);
 	dump_buf_hex(vpninfo, PRG_DEBUG, '.', (void *)(buf->data + 0x0c), buf->pos - 0x0c);
-	ret = TTLS_SEND(ttls, buf->data + 0x0c, buf->pos - 0x0c);
+	ret = TTLS_SEND(ttls, (const unsigned char *)buf->data + 0x0c, buf->pos - 0x0c);
 	if (ret != buf->pos - 0x0c)
 		return -EIO;
 	return 0;

@@ -22,6 +22,8 @@
 
 #if defined(OPENCONNECT_GNUTLS)
 #include "gnutls.h"
+#elif defined(OPENCONNECT_MBEDTLS)
+#include <mbedtls/x509_crt.h>
 #endif
 
 #ifdef HAVE_LIBSTOKEN
@@ -856,6 +858,11 @@ void openconnect_vpninfo_free(struct openconnect_info *vpninfo)
 #ifdef HAVE_DTLS
 	gnutls_free(vpninfo->dtls_cipher_desc);
 #endif
+#elif defined(OPENCONNECT_MBEDTLS)
+	free(vpninfo->cstp_cipher);
+#ifdef HAVE_DTLS
+	free(vpninfo->dtls_cipher_desc);
+#endif
 #endif
 	free(vpninfo->dtls_addr);
 
@@ -886,6 +893,9 @@ void openconnect_vpninfo_free(struct openconnect_info *vpninfo)
 		X509_free(vpninfo->peer_cert);
 #elif defined(OPENCONNECT_GNUTLS)
 		gnutls_x509_crt_deinit(vpninfo->peer_cert);
+#elif defined(OPENCONNECT_MBEDTLS)
+		mbedtls_x509_crt_free(vpninfo->peer_cert);
+		free(vpninfo->peer_cert);
 #endif
 	}
 	while (vpninfo->pin_cache) {
@@ -1645,6 +1655,8 @@ const char *openconnect_get_dtls_cipher(struct openconnect_info *vpninfo)
 	if (vpninfo->dtls_cipher_desc == NULL) {
 #if defined(OPENCONNECT_GNUTLS)
 		vpninfo->dtls_cipher_desc = get_gnutls_cipher(vpninfo->dtls_ssl);
+#elif defined(OPENCONNECT_MBEDTLS)
+		vpninfo->dtls_cipher_desc = strdup(mbedtls_ssl_get_ciphersuite(vpninfo->dtls_ssl));
 #else
 		if (asprintf(&vpninfo->dtls_cipher_desc, "%s-%s",
 		             SSL_get_version(vpninfo->dtls_ssl), SSL_get_cipher_name(vpninfo->dtls_ssl)) < 0)
@@ -1893,6 +1905,72 @@ out:
 gnutls_out:
 	gnutls_free(data.data);
 	gnutls_x509_crt_deinit(cert);
+#elif	defined(OPENCONNECT_MBEDTLS)
+	mbedtls_x509_crt cert;
+
+	/* OIDs for otherName email types (raw DER encoding) */
+	/* id-on-SmtpUTF8Mailbox: 1.3.6.1.5.5.7.8.9 */
+	static const unsigned char oid_smtp_utf8[] = {0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x08, 0x09};
+	/* id-ms-upn (Microsoft UPN): 1.3.6.1.4.1.311.20.2.3 */
+	static const unsigned char oid_ms_upn[] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x14, 0x02, 0x03};
+
+	mbedtls_x509_crt_init(&cert);
+	if (mbedtls_x509_crt_parse_file(&cert, vpninfo->certinfo[0].cert) == 0) {
+		/*
+		 * Extract email from subject alt names.
+		 * mbedTLS stores SAN entries with:
+		 *   cur->buf.tag = ASN.1 context-specific tag
+		 *   cur->buf.p/len = content (tag/length already stripped)
+		 */
+		const mbedtls_x509_sequence *cur;
+		for (cur = &cert.subject_alt_names; cur != NULL; cur = cur->next) {
+			/* ignore empty records */
+			if (cur->buf.p == NULL || cur->buf.len == 0)
+				continue;
+			unsigned char *p = cur->buf.p;
+			const unsigned char *end = p + cur->buf.len;
+			size_t len = cur->buf.len;
+			int tag = cur->buf.tag;
+
+			if (tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | 1)) {
+				/* rfc822Name [1] - content is the email directly */
+				email = strndup((char *)p, len);
+				break;
+			} else if (tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 0)) {
+				/* otherName [0] SEQUENCE { OID, [0] value } */
+				mbedtls_asn1_buf oid;
+
+				if (mbedtls_asn1_get_tag(&p, end, &oid.len, MBEDTLS_ASN1_OID) != 0)
+					continue;	/* no valid tag */
+				oid.p = p;
+				p += oid.len;
+
+				int is_email_oid = 0;
+				if (oid.len == sizeof(oid_smtp_utf8) &&
+				    memcmp(oid.p, oid_smtp_utf8, oid.len) == 0)
+					is_email_oid = 1;
+				else if (oid.len == sizeof(oid_ms_upn) &&
+					 memcmp(oid.p, oid_ms_upn, oid.len) == 0)
+					is_email_oid = 1;
+
+				if (is_email_oid == 0)
+					continue;	/* nothing interesting */
+				/* Get [0] explicit wrapper */
+				if (mbedtls_asn1_get_tag(&p, end, &len,
+				    MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 0) == 0) {
+					/* Get UTF8String or IA5String inside */
+					if (mbedtls_asn1_get_tag(&p, end, &len,
+					    MBEDTLS_ASN1_UTF8_STRING) == 0 ||
+					    mbedtls_asn1_get_tag(&p, end, &len,
+					    MBEDTLS_ASN1_IA5_STRING) == 0) {
+						email = strndup((char *)p, len);
+						break;
+					}
+				}
+			}
+		}
+	}
+	mbedtls_x509_crt_free(&cert);
 #endif
 	return email;
 }

@@ -38,13 +38,23 @@
 #if defined(OPENCONNECT_OPENSSL)
 #include <openssl/ssl.h>
 #include <openssl/err.h>
-#endif
-
-#if defined(OPENCONNECT_GNUTLS)
+#elif defined(OPENCONNECT_GNUTLS)
 #include <gnutls/gnutls.h>
 #include <gnutls/abstract.h>
 #include <gnutls/x509.h>
 #include <gnutls/crypto.h>
+#elif defined(OPENCONNECT_MBEDTLS)
+#include <mbedtls/ssl.h>
+#include <mbedtls/ssl_ciphersuites.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/x509.h>
+#include <mbedtls/x509_crt.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/md.h>
+#include <mbedtls/cipher.h>
+#include <mbedtls/error.h>
+#include <mbedtls/version.h>
 #endif
 
 #ifdef HAVE_ICONV
@@ -376,6 +386,9 @@ struct esp {
 #elif defined(OPENCONNECT_OPENSSL)
 	HMAC_CTX *hmac;
 	EVP_CIPHER_CTX *cipher;
+#elif defined(OPENCONNECT_MBEDTLS)
+	mbedtls_cipher_context_t cipher;
+	mbedtls_md_context_t hmac;
 #endif
 	uint64_t seq_backlog;
 	uint64_t seq;
@@ -616,7 +629,14 @@ struct openconnect_info {
 	gnutls_privkey_t strap_dh_key;
 	unsigned char finished[64];
 	int finished_len;
-#endif /* OPENCONNECT_GNUTLS */
+#elif defined(OPENCONNECT_MBEDTLS)
+	void *https_ctx;              /* mbedtls context structure */
+	mbedtls_ssl_context *https_ssl;
+	mbedtls_x509_crt *cert_x509;
+	char local_cert_md5[MD5_SIZE * 2 + 1]; /* For CSD */
+	void *strap_key;              /* mbedtls_ecp_keypair for HPKE */
+	void *strap_dh_key;
+#endif /* OPENCONNECT_MBEDTLS */
 	char *strap_pubkey;
 	char *strap_dh_pubkey;
 	char *ciphersuite_config;
@@ -663,6 +683,9 @@ struct openconnect_info {
 	   NULL or not or pass it to DTLS_SEND/DTLS_RECV. This way we
 	   have fewer ifdefs and accessor macros for it. */
 	gnutls_session_t dtls_ssl;
+#elif defined(OPENCONNECT_MBEDTLS)
+	mbedtls_ssl_context *dtls_ssl;
+	void *dtls_ctx;  /* mbedtls_dtls_ctx for DTLS */
 #endif
 	char *cstp_cipher; /* library-dependent description of TLS cipher */
 	char *dtls_cipher_desc; /* library-dependent description of DTLS cipher, cached for openconnect_get_dtls_cipher() */
@@ -1501,8 +1524,10 @@ int openconnect_hash_yubikey_password(struct openconnect_info *vpninfo,
 int hotp_hmac(struct openconnect_info *vpninfo, const void *challenge);
 #if defined(OPENCONNECT_OPENSSL)
 #define openconnect_https_connected(_v) ((_v)->https_ssl)
-#elif defined (OPENCONNECT_GNUTLS)
+#elif defined(OPENCONNECT_GNUTLS)
 #define openconnect_https_connected(_v) ((_v)->https_sess)
+#elif defined(OPENCONNECT_MBEDTLS)
+#define openconnect_https_connected(_v) ((_v)->https_ssl)
 #endif
 #ifdef OPENCONNECT_OPENSSL
 int openconnect_install_ctx_verify(struct openconnect_info *vpninfo,

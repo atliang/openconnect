@@ -318,6 +318,8 @@ static const struct option long_options[] = {
 	OPTION("gnutls-priority", 1, OPT_CIPHERSUITES),
 #elif defined(OPENCONNECT_OPENSSL)
 	OPTION("openssl-ciphers", 1, OPT_CIPHERSUITES),
+#elif defined(OPENCONNECT_MBEDTLS)
+	OPTION("mbedtls-ciphers", 1, OPT_CIPHERSUITES),
 #endif
 	OPTION("server", 1, OPT_SERVER),
 	OPTION("mca-certificate", 1, OPT_MULTICERT_CERT),
@@ -2276,6 +2278,8 @@ int main(int argc, char *argv[])
 			        "--gnutls-priority",
 #elif defined(OPENCONNECT_OPENSSL)
 			        "--openssl-ciphers",
+#elif defined(OPENCONNECT_MBEDTLS)
+			        "--mbedtls-ciphers",
 #endif
 			        "openconnect-devel@lists.infradead.org");
 
